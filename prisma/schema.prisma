@@ -1,0 +1,1220 @@
+// Faísca Ofertas — modelo de dados
+// Valores monetários: Decimal(12,2). Nunca Float para preços.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum AdminRole {
+  OWNER
+  ADMIN
+  EDITOR
+}
+
+enum Platform {
+  MERCADO_LIVRE
+  AMAZON
+  SHOPEE
+  OTHER
+}
+
+/// Estado editorial (controlado pelo administrador)
+enum DealStatus {
+  DRAFT
+  SCHEDULED
+  PUBLISHED
+  PAUSED
+  UNPUBLISHED
+}
+
+/// Estado de disponibilidade na loja (controlado pelo monitoramento)
+enum DealAvailability {
+  ACTIVE
+  PRICE_CHANGED
+  OUT_OF_STOCK
+  UNAVAILABLE
+  EXPIRED
+  PAUSED
+  CHECK_PENDING
+  UNKNOWN
+  /// Falha persistente de verificação (não significa que o produto acabou)
+  ERROR
+}
+
+enum AffiliateLinkStatus {
+  PENDING
+  VALID
+  INVALID
+  EXPIRED
+}
+
+enum AffiliateLinkSource {
+  MANUAL
+  PROVIDER
+}
+
+enum ConversionStatus {
+  PENDING
+  APPROVED
+  CANCELLED
+  PAID
+}
+
+enum ImportJobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  DUPLICATE
+}
+
+enum PriceSource {
+  IMPORT
+  MONITOR
+  RADAR
+  MANUAL
+}
+
+/// Grau de confiança de um dado vindo de fonte externa
+enum DataConfidence {
+  CONFIRMED
+  APPROXIMATE
+  STALE
+  UNAVAILABLE
+}
+
+enum CandidateStatus {
+  NEW
+  ANALYZED
+  CONVERTED
+  DISCARDED
+}
+
+enum ScoreRating {
+  EXCELLENT
+  GOOD
+  MODERATE
+  LOW
+  INSUFFICIENT_DATA
+}
+
+enum AiTask {
+  DEAL_ANALYSIS
+  EDITORIAL
+  CLASSIFICATION
+  ADMIN_SUMMARY
+  PRODUCT_ANALYSIS
+  WHATSAPP_EXTRACTION
+  ADMIN_QUERY
+}
+
+enum JobRunStatus {
+  RUNNING
+  COMPLETED
+  FAILED
+}
+
+enum AuditCategory {
+  IMPORT
+  AI
+  EXTRACTION
+  PRICE_CHECK
+  DEAL_ENDED
+  DEAL_REACTIVATED
+  STATUS_CHANGE
+  API_ERROR
+  WORKER_ERROR
+  AFFILIATE
+  CURATION
+  WHATSAPP
+  MARKETPLACE
+  USER_LISTS
+}
+
+enum AuditLevel {
+  INFO
+  WARN
+  ERROR
+}
+
+/// Rede/método de conversão de links de afiliado
+enum AffiliateNetwork {
+  /// Amazon Associados: parâmetro oficial `tag` no link do produto
+  AMAZON_ASSOCIATES
+  /// Shopee Afiliados: Open API (GraphQL generateShortLink)
+  SHOPEE_AFFILIATE
+  /// Awin: Link Builder API
+  AWIN
+  /// Sem API: o link é gerado manualmente no portal da loja (ex.: Mercado Livre)
+  MANUAL_PORTAL
+}
+
+enum IntegrationStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum LinkConversionStatus {
+  /// Convertido por integração oficial e validado
+  CONVERTED
+  /// Integração existe, mas a conversão falhou
+  FAILED
+  /// Loja reconhecida, sem integração ativa
+  NOT_CONFIGURED
+  /// Loja sem API de conversão (link manual no portal)
+  UNSUPPORTED
+  /// Link original mantido por regra do administrador
+  PASSTHROUGH
+  /// URL inválida, insegura ou de loja desconhecida
+  REJECTED
+}
+
+enum LinkConversionSource {
+  WHATSAPP
+  IMPORT
+  MANUAL
+  MONITOR
+}
+
+/// Decisão de curadoria (independente do status editorial e da disponibilidade)
+enum CurationStatus {
+  PENDING
+  APPROVED
+  REVIEW
+  REJECTED
+  SUSPENDED
+}
+
+enum InboundStatus {
+  RECEIVED
+  PROCESSING
+  DONE
+  IGNORED
+  FAILED
+}
+
+/// Onde o banner aparece no site
+enum BannerPlacement {
+  /// Carrossel no topo da página inicial
+  HOME_CAROUSEL
+  /// Faixa de banners menores abaixo do carrossel
+  HOME_STRIP
+  /// Coluna lateral do feed (abaixo dos filtros, telas grandes)
+  FEED_SIDEBAR
+  /// Faixa fina acima do cabeçalho, em todas as páginas do site
+  TOP_BAR
+}
+
+enum CommentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum AlertSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+// ---------------------------------------------------------------------------
+// Administração e autenticação
+// ---------------------------------------------------------------------------
+
+model Admin {
+  id           String         @id @default(cuid())
+  name         String
+  email        String         @unique
+  passwordHash String
+  role         AdminRole      @default(ADMIN)
+  active       Boolean        @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  sessions     AdminSession[]
+  importJobs   ImportJob[]
+  assignedCaptures WhatsappCapture[]
+}
+
+model AdminSession {
+  id         String   @id @default(cuid())
+  adminId    String
+  /// SHA-256 do token; o token em claro só existe no cookie do navegador
+  tokenHash  String   @unique
+  userAgent  String?
+  expiresAt  DateTime
+  lastSeenAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+  admin      Admin    @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId])
+  @@index([expiresAt])
+}
+
+// ---------------------------------------------------------------------------
+// Catálogo
+// ---------------------------------------------------------------------------
+
+model Category {
+  id                 String           @id @default(cuid())
+  name               String
+  slug               String           @unique
+  description        String?
+  imageUrl           String?
+  active             Boolean          @default(true)
+  sortOrder          Int              @default(0)
+  /// Categoria equivalente no Mercado Livre (ex.: MLB1000), usada pelo radar
+  externalCategoryId String?
+  /// Categoria-pai; null = categoria principal. Subcategorias têm parentId.
+  parentId           String?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+  parent             Category?        @relation("CategoryTree", fields: [parentId], references: [id], onDelete: SetNull)
+  children           Category[]       @relation("CategoryTree")
+  products           Product[]        @relation("ProductCategory")
+  subProducts        Product[]        @relation("ProductSubcategory")
+  radarSearches      RadarSearch[]
+
+  @@index([active, sortOrder])
+  @@index([parentId])
+}
+
+model Store {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  logoUrl   String?
+  website   String?
+  platform  Platform
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  products  Product[]
+  deals     Deal[]
+  ratings   StoreRating[]
+
+  @@index([platform])
+}
+
+/// Avaliação da loja pelos visitantes (1 a 5 estrelas, uma por visitante)
+model StoreRating {
+  id          String   @id @default(cuid())
+  storeId     String
+  store       Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  visitorHash String
+  stars       Int
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([storeId, visitorHash])
+  @@index([storeId])
+}
+
+model Product {
+  id                String           @id @default(cuid())
+  title             String
+  slug              String           @unique
+  description       String?
+  imageUrl          String?
+  platform          Platform
+  externalProductId String
+  /// "item" (anúncio) ou "catalog_product" (página de catálogo)
+  externalIdKind    String           @default("item")
+  permalink         String?
+  categoryId        String?
+  subcategoryId     String?
+  storeId           String?
+  sellerId          String?
+  sellerName        String?
+  condition         String?
+  /// Classificação gerada pela IA a partir dos dados reais
+  productType       String?
+  keywords          String[]         @default([])
+  /// Características relevantes (string[]) extraídas dos dados da loja
+  features          Json?
+  /// Sugestões de filtros [{ name, value }]
+  filterSuggestions Json?
+  /// Inconsistências encontradas nos dados importados (string[])
+  dataIssues        Json?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+  category          Category?        @relation("ProductCategory", fields: [categoryId], references: [id], onDelete: SetNull)
+  subcategory       Category?        @relation("ProductSubcategory", fields: [subcategoryId], references: [id], onDelete: SetNull)
+  store             Store?           @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  deals             Deal[]
+  priceHistory      PriceHistory[]
+  affiliateLinks    AffiliateLink[]
+  radarCandidates   RadarCandidate[]
+  images            ProductImage[]
+  auditLogs         AuditLog[]
+
+  @@unique([platform, externalProductId])
+  @@index([categoryId])
+  @@index([subcategoryId])
+}
+
+model ProductImage {
+  id        String   @id @default(cuid())
+  productId String
+  /// URL original na loja
+  sourceUrl String
+  /// Caminho relativo dentro de STORAGE_DIR (null se o download falhou)
+  localPath String?
+  sha256    String?
+  mimeType  String?
+  bytes     Int?
+  position  Int      @default(0)
+  isPrimary Boolean  @default(false)
+  /// OK | FAILED | REMOTE
+  status    String   @default("REMOTE")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, sourceUrl])
+  @@index([sha256])
+}
+
+model Tag {
+  id    String    @id @default(cuid())
+  name  String
+  slug  String    @unique
+  deals DealTag[]
+}
+
+model DealTag {
+  dealId String
+  tagId  String
+  deal   Deal   @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  tag    Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([dealId, tagId])
+  @@index([tagId])
+}
+
+model Deal {
+  id                       String              @id @default(cuid())
+  productId                String
+  storeId                  String?
+  slug                     String              @unique
+  title                    String
+  description              String?
+  summary                  String?
+  /// Lista de destaques (string[])
+  highlights               Json?
+  originalPrice            Decimal?            @db.Decimal(12, 2)
+  promotionalPrice         Decimal             @db.Decimal(12, 2)
+  discountPercentage       Decimal?            @db.Decimal(5, 2)
+  currency                 String              @default("BRL")
+  affiliateLink            String?
+  originalLink             String
+  status                   DealStatus          @default(DRAFT)
+  availability             DealAvailability    @default(UNKNOWN)
+  featured                 Boolean             @default(false)
+  /// Ofertas de demonstração — sempre exibidas com selo "Demonstração"
+  isDemo                   Boolean             @default(false)
+  aiGenerated              Boolean             @default(false)
+  score                    Int?
+  priceConfirmedAt         DateTime?
+  lastCheckedAt            DateTime?
+  consecutiveCheckFailures Int                 @default(0)
+  /// Estado observado mas ainda não confirmado (aguardando nova verificação)
+  pendingAvailability      DealAvailability?
+  pendingSince             DateTime?
+  /// Frete grátis conforme a loja na última leitura (null = não informado)
+  freeShipping             Boolean?
+  installmentsText         String?
+  /// Cupom informado pelo admin (exibido com botão de copiar)
+  couponCode               String?
+  couponDescription        String?
+  /// Contadores denormalizados da comunidade
+  likeCount                Int                 @default(0)
+  dislikeCount             Int                 @default(0)
+  commentCount             Int                 @default(0)
+  /// Quando e por que a oferta foi encerrada (remoção lógica; nada é apagado)
+  endedAt                  DateTime?
+  endedReason              String?
+  /// Reativar automaticamente se a oferta voltar com condições válidas
+  autoReactivate           Boolean             @default(true)
+  /// Curadoria: decisão, pontuação de qualidade (0–100) e motivos
+  curationStatus           CurationStatus      @default(PENDING)
+  curationScore            Int?
+  curationReasons          Json?
+  curatedAt                DateTime?
+  /// Suspensão (retirada do feed sem apagar): motivo, quando e por quem ("system" ou id do admin)
+  suspendedReason          String?
+  suspendedAt              DateTime?
+  suspendedBy              String?
+  /// false quando o desconto não pôde ser comprovado: o site não mostra "de"/percentual
+  showDiscount             Boolean             @default(true)
+  /// Publicada com o link original da loja (sem afiliado) por regra do administrador
+  originalLinkAllowed      Boolean             @default(false)
+  /// Última verificação do link de afiliado (resolução do link curto)
+  affiliateCheckedAt       DateTime?
+  /// Origem: import | whatsapp | manual | radar
+  origin                   String?
+  importedAt               DateTime?
+  /// Origem dos dados (plataforma, endpoints, horário da leitura)
+  sourceInfo               Json?
+  viewCount                Int                 @default(0)
+  clickCount               Int                 @default(0)
+  publishedAt              DateTime?
+  expiresAt                DateTime?
+  createdAt                DateTime            @default(now())
+  updatedAt                DateTime            @updatedAt
+  product                  Product             @relation(fields: [productId], references: [id], onDelete: Restrict)
+  store                    Store?              @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  tags                     DealTag[]
+  affiliateLinks           AffiliateLink[]
+  clickEvents              ClickEvent[]
+  pageViews                PageView[]
+  conversions              Conversion[]
+  statusHistory            DealStatusHistory[]
+  alerts                   AdminAlert[]
+  aiAnalyses               AiAnalysis[]
+  radarCandidates          RadarCandidate[]
+  auditLogs                AuditLog[]
+  comments                 Comment[]
+  reactions                DealReaction[]
+  linkConversions          LinkConversion[]
+  curationReviews          CurationReview[]
+  savedItems               SavedItem[]
+  userNotifications        UserNotification[]
+  whatsappCaptures         WhatsappCapture[]
+
+  @@index([status, availability, publishedAt])
+  @@index([curationStatus])
+  @@index([availability, lastCheckedAt])
+  @@index([featured, publishedAt])
+  @@index([productId])
+  @@index([storeId])
+}
+
+model AffiliateLink {
+  id           String              @id @default(cuid())
+  productId    String?
+  dealId       String?
+  platform     Platform
+  originalUrl  String
+  affiliateUrl String
+  status       AffiliateLinkStatus @default(PENDING)
+  source       AffiliateLinkSource @default(MANUAL)
+  validatedAt  DateTime?
+  createdAt    DateTime            @default(now())
+  updatedAt    DateTime            @updatedAt
+  product      Product?            @relation(fields: [productId], references: [id], onDelete: Cascade)
+  deal         Deal?               @relation(fields: [dealId], references: [id], onDelete: Cascade)
+
+  @@index([dealId])
+  @@index([productId])
+}
+
+// ---------------------------------------------------------------------------
+// Analytics (sem dados pessoais: sem IP, sem e-mail; sessão é um ID aleatório)
+// ---------------------------------------------------------------------------
+
+model ClickEvent {
+  id                String   @id @default(cuid())
+  dealId            String
+  clickedAt         DateTime @default(now())
+  source            String?
+  referrer          String?
+  sessionIdentifier String?
+  deal              Deal     @relation(fields: [dealId], references: [id], onDelete: Cascade)
+
+  @@index([dealId, clickedAt])
+  @@index([clickedAt])
+}
+
+model PageView {
+  id                String   @id @default(cuid())
+  dealId            String
+  viewedAt          DateTime @default(now())
+  source            String?
+  referrer          String?
+  sessionIdentifier String?
+  deal              Deal     @relation(fields: [dealId], references: [id], onDelete: Cascade)
+
+  @@index([dealId, viewedAt])
+  @@index([viewedAt])
+}
+
+model Conversion {
+  id               String           @id @default(cuid())
+  dealId           String?
+  platform         Platform
+  externalOrderId  String
+  commissionAmount Decimal          @db.Decimal(12, 2)
+  saleAmount       Decimal          @db.Decimal(12, 2)
+  status           ConversionStatus @default(PENDING)
+  convertedAt      DateTime
+  importedAt       DateTime         @default(now())
+  deal             Deal?            @relation(fields: [dealId], references: [id], onDelete: SetNull)
+
+  @@unique([platform, externalOrderId])
+  @@index([convertedAt])
+  @@index([dealId])
+}
+
+model PriceHistory {
+  id               String         @id @default(cuid())
+  productId        String
+  /// Preço efetivamente cobrado no momento da consulta
+  price            Decimal        @db.Decimal(12, 2)
+  /// Preço regular (sem promoção), quando a fonte informa
+  regularPrice     Decimal?       @db.Decimal(12, 2)
+  /// Preço promocional, quando a fonte informa explicitamente uma promoção
+  promotionalPrice Decimal?       @db.Decimal(12, 2)
+  currency         String         @default("BRL")
+  source           PriceSource
+  confidence       DataConfidence @default(CONFIRMED)
+  /// Disponibilidade observada junto com o preço
+  availability     DealAvailability?
+  /// Situação da leitura: OK | APPROXIMATE | MANUAL
+  checkStatus      String         @default("OK")
+  recordedAt       DateTime       @default(now())
+  product          Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, recordedAt])
+}
+
+// ---------------------------------------------------------------------------
+// Importação, histórico e alertas
+// ---------------------------------------------------------------------------
+
+model ImportJob {
+  id            String          @id @default(cuid())
+  sourceUrl     String
+  normalizedUrl String?
+  platform      Platform?
+  externalId    String?
+  status        ImportJobStatus @default(PENDING)
+  result        Json?
+  errorMessage  String?
+  productId     String?
+  dealId        String?
+  createdById   String?
+  createdAt     DateTime        @default(now())
+  completedAt   DateTime?
+  createdBy     Admin?          @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([platform, externalId])
+}
+
+model DealStatusHistory {
+  id               String            @id @default(cuid())
+  dealId           String
+  fromStatus       DealStatus?
+  toStatus         DealStatus?
+  fromAvailability DealAvailability?
+  toAvailability   DealAvailability?
+  reason           String
+  /// "system" ou id do administrador
+  actor            String
+  details          Json?
+  createdAt        DateTime          @default(now())
+  deal             Deal              @relation(fields: [dealId], references: [id], onDelete: Cascade)
+
+  @@index([dealId, createdAt])
+}
+
+model AdminAlert {
+  id        String        @id @default(cuid())
+  type      String
+  severity  AlertSeverity @default(INFO)
+  title     String
+  message   String
+  dealId    String?
+  readAt    DateTime?
+  createdAt DateTime      @default(now())
+  deal      Deal?         @relation(fields: [dealId], references: [id], onDelete: Cascade)
+
+  @@index([readAt, createdAt])
+}
+
+model Setting {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+model IntegrationCredential {
+  id             String    @id @default(cuid())
+  platform       Platform  @unique
+  /// Tokens cifrados com AES-256-GCM (chave derivada de AUTH_SECRET)
+  accessTokenEnc String
+  refreshTokenEnc String?
+  expiresAt      DateTime
+  externalUserId String?
+  scope          String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+}
+
+// ---------------------------------------------------------------------------
+// Radar de promoções e IA
+// ---------------------------------------------------------------------------
+
+model RadarSearch {
+  id                 String           @id @default(cuid())
+  name               String
+  platform           Platform         @default(MERCADO_LIVRE)
+  query              String?
+  categoryId         String?
+  externalCategoryId String?
+  minPrice           Decimal?         @db.Decimal(12, 2)
+  maxPrice           Decimal?         @db.Decimal(12, 2)
+  minDiscount        Int?
+  sellerId           String?
+  intervalMinutes    Int              @default(360)
+  maxResults         Int              @default(50)
+  active             Boolean          @default(true)
+  lastRunAt          DateTime?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+  category           Category?        @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  runs               RadarRun[]
+  candidates         RadarCandidate[]
+
+  @@index([active])
+}
+
+model RadarRun {
+  id                String       @id @default(cuid())
+  searchId          String
+  status            JobRunStatus @default(RUNNING)
+  itemsFound        Int          @default(0)
+  candidatesCreated Int          @default(0)
+  candidatesUpdated Int          @default(0)
+  errorMessage      String?
+  startedAt         DateTime     @default(now())
+  finishedAt        DateTime?
+  search            RadarSearch  @relation(fields: [searchId], references: [id], onDelete: Cascade)
+
+  @@index([searchId, startedAt])
+}
+
+model RadarCandidate {
+  id                     String           @id @default(cuid())
+  searchId               String?
+  platform               Platform
+  externalItemId         String
+  title                  String
+  imageUrl               String?
+  permalink              String?
+  currentPrice           Decimal          @db.Decimal(12, 2)
+  referencePrice         Decimal?         @db.Decimal(12, 2)
+  referenceConfidence    DataConfidence   @default(UNAVAILABLE)
+  discountPercentage     Decimal?         @db.Decimal(5, 2)
+  availability           DealAvailability @default(UNKNOWN)
+  /// Texto de estoque como informado pela fonte (pode ser faixa, ex.: "50-100")
+  availableQuantityText  String?
+  sellerId               String?
+  externalCategoryId     String?
+  rawData                Json?
+  status                 CandidateStatus  @default(NEW)
+  score                  Int?
+  rating                 ScoreRating?
+  scoreFactors           Json?
+  aiSummary              String?
+  falseDiscountSuspected Boolean          @default(false)
+  productId              String?
+  dealId                 String?
+  firstSeenAt            DateTime         @default(now())
+  lastSeenAt             DateTime         @default(now())
+  createdAt              DateTime         @default(now())
+  updatedAt              DateTime         @updatedAt
+  search                 RadarSearch?     @relation(fields: [searchId], references: [id], onDelete: SetNull)
+  product                Product?         @relation(fields: [productId], references: [id], onDelete: SetNull)
+  deal                   Deal?            @relation(fields: [dealId], references: [id], onDelete: SetNull)
+  analyses               AiAnalysis[]
+
+  @@unique([platform, externalItemId])
+  @@index([status, score])
+  @@index([searchId])
+}
+
+model AiAnalysis {
+  id          String          @id @default(cuid())
+  task        AiTask
+  candidateId String?
+  dealId      String?
+  provider    String
+  model       String
+  /// Hash dos dados de entrada relevantes (reuso da análise quando nada mudou)
+  inputHash   String?
+  input       Json
+  output      Json
+  createdAt   DateTime        @default(now())
+  candidate   RadarCandidate? @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  deal        Deal?           @relation(fields: [dealId], references: [id], onDelete: Cascade)
+
+  @@index([candidateId])
+  @@index([dealId])
+  @@index([inputHash])
+}
+
+model AiUsage {
+  id               String   @id @default(cuid())
+  task             AiTask
+  provider         String
+  model            String
+  inputTokens      Int      @default(0)
+  outputTokens     Int      @default(0)
+  estimatedCostUsd Decimal? @db.Decimal(12, 6)
+  success          Boolean
+  errorMessage     String?
+  createdAt        DateTime @default(now())
+
+  @@index([createdAt])
+}
+
+model JobRun {
+  id           String       @id @default(cuid())
+  queue        String
+  jobName      String
+  jobId        String?
+  status       JobRunStatus @default(RUNNING)
+  attempt      Int          @default(1)
+  result       Json?
+  errorMessage String?
+  startedAt    DateTime     @default(now())
+  finishedAt   DateTime?
+  durationMs   Int?
+
+  @@index([queue, startedAt])
+  @@index([status])
+}
+
+// ---------------------------------------------------------------------------
+// Auditoria (sem chaves, tokens ou dados pessoais)
+// ---------------------------------------------------------------------------
+
+model AuditLog {
+  id        String        @id @default(cuid())
+  category  AuditCategory
+  level     AuditLevel    @default(INFO)
+  message   String
+  dealId    String?
+  productId String?
+  context   Json?
+  createdAt DateTime      @default(now())
+  deal      Deal?         @relation(fields: [dealId], references: [id], onDelete: SetNull)
+  product   Product?      @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([category, createdAt])
+  @@index([dealId])
+}
+
+// ---------------------------------------------------------------------------
+// Comunidade (sem cadastro público: identidade = apelido + sessão anônima)
+// ---------------------------------------------------------------------------
+
+model Comment {
+  id          String        @id @default(cuid())
+  dealId      String
+  parentId    String?
+  authorName  String
+  body        String
+  status      CommentStatus @default(PENDING)
+  /// Comentário da equipe (escrito no painel)
+  isStaff     Boolean       @default(false)
+  /// HMAC da sessão anônima (não é dado pessoal; permite limitar abuso)
+  sessionHash String?
+  likeCount   Int           @default(0)
+  createdAt   DateTime      @default(now())
+  moderatedAt DateTime?
+  deal        Deal          @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  parent      Comment?      @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies     Comment[]     @relation("CommentReplies")
+  likes       CommentLike[]
+
+  @@index([dealId, status, createdAt])
+  @@index([status, createdAt])
+  @@index([parentId])
+}
+
+model CommentLike {
+  commentId   String
+  sessionHash String
+  createdAt   DateTime @default(now())
+  comment     Comment  @relation(fields: [commentId], references: [id], onDelete: Cascade)
+
+  @@id([commentId, sessionHash])
+}
+
+model DealReaction {
+  dealId      String
+  sessionHash String
+  /// 1 = gostei, -1 = não gostei
+  value       Int
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  deal        Deal     @relation(fields: [dealId], references: [id], onDelete: Cascade)
+
+  @@id([dealId, sessionHash])
+}
+
+// ---------------------------------------------------------------------------
+// Afiliados, curadoria e entrada pelo WhatsApp
+// ---------------------------------------------------------------------------
+
+model AffiliateIntegration {
+  id               String              @id @default(cuid())
+  name             String
+  network          AffiliateNetwork
+  platform         Platform
+  status           IntegrationStatus   @default(INACTIVE)
+  /// Domínios da loja atendidos por esta integração (ex.: amazon.com.br)
+  allowedDomains   String[]            @default([])
+  /// Identificador público do afiliado (tag da Amazon, App ID da Shopee, Publisher ID da Awin)
+  affiliateId      String?
+  /// Regras não secretas (ex.: advertiserId da Awin, subIds)
+  config           Json?
+  /// Segredos cifrados com AES-256-GCM (nunca enviados ao navegador)
+  credentialsEnc   String?
+  lastTestAt       DateTime?
+  lastTestOk       Boolean?
+  lastTestMessage  String?
+  lastConversionAt DateTime?
+  successCount     Int                 @default(0)
+  failureCount     Int                 @default(0)
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+  conversions      LinkConversion[]
+
+  @@index([platform, status])
+}
+
+model LinkConversion {
+  id               String               @id @default(cuid())
+  integrationId    String?
+  dealId           String?
+  inboundMessageId String?
+  source           LinkConversionSource
+  platform         Platform?
+  storeDomain      String?
+  /// Link exatamente como recebido
+  originalUrl      String
+  /// Após seguir redirecionamentos de link curto
+  resolvedUrl      String?
+  /// Sem parâmetros de rastreamento irrelevantes
+  cleanedUrl       String?
+  externalId       String?
+  convertedUrl     String?
+  status           LinkConversionStatus
+  message          String?
+  validated        Boolean              @default(false)
+  attempts         Int                  @default(1)
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+  integration      AffiliateIntegration? @relation(fields: [integrationId], references: [id], onDelete: SetNull)
+  deal             Deal?                @relation(fields: [dealId], references: [id], onDelete: SetNull)
+  inboundMessage   InboundMessage?      @relation(fields: [inboundMessageId], references: [id], onDelete: SetNull)
+
+  @@index([dealId, createdAt])
+  @@index([status, createdAt])
+  @@index([integrationId, createdAt])
+}
+
+model InboundMessage {
+  id           String           @id @default(cuid())
+  channel      String           @default("WHATSAPP")
+  /// Id da mensagem na origem (idempotência: a mesma mensagem nunca é processada duas vezes)
+  externalId   String           @unique
+  instance     String?
+  sender       String
+  senderName   String?
+  text         String
+  urls         String[]         @default([])
+  status       InboundStatus    @default(RECEIVED)
+  result       Json?
+  errorMessage String?
+  attempts     Int              @default(0)
+  receivedAt   DateTime         @default(now())
+  processedAt  DateTime?
+  /// Conversa de origem (JID) e se é grupo
+  chatJid      String?
+  isGroup      Boolean          @default(false)
+  /// "direct" = links enviados por remetentes autorizados (importação direta); "group" = Central de Ofertas
+  kind         String           @default("direct")
+  groupId      String?
+  /// Imagem recebida (cópia local em STORAGE_DIR, quando a Evolution envia o conteúdo em base64)
+  imagePath    String?
+  mediaType    String?
+  conversions  LinkConversion[]
+  group        WhatsappGroup?   @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  captureSources CaptureSource[]
+
+  @@index([status, receivedAt])
+  @@index([kind, status, receivedAt])
+  @@index([groupId, receivedAt])
+}
+
+model CurationReview {
+  id             String         @id @default(cuid())
+  dealId         String
+  score          Int
+  /// Fatores da pontuação (chave, rótulo, pontos, peso, detalhe)
+  factors        Json
+  /// confirmed | unverified | false
+  discountVerdict String
+  aiVerdict      String?
+  aiFlags        String[]       @default([])
+  aiSummary      String?
+  decision       CurationStatus
+  reasons        String[]       @default([])
+  /// "system" ou id do administrador
+  actor          String
+  createdAt      DateTime       @default(now())
+  deal           Deal           @relation(fields: [dealId], references: [id], onDelete: Cascade)
+
+  @@index([dealId, createdAt])
+  @@index([decision, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Banners (gerenciados no painel)
+// ---------------------------------------------------------------------------
+
+model Banner {
+  id              String          @id @default(cuid())
+  title           String
+  subtitle        String?
+  /// Texto alternativo (acessibilidade)
+  alt             String
+  /// Caminho local (STORAGE_DIR/images/...) da imagem enviada no painel
+  imagePath       String
+  /// Versão para celular (opcional)
+  imageMobilePath String?
+  /// Caminho interno (/ofertas/...) ou URL https
+  linkUrl         String
+  placement       BannerPlacement
+  active          Boolean         @default(true)
+  /// Exibe o rótulo "Publicidade" (link patrocinado ou de afiliado)
+  sponsored       Boolean         @default(false)
+  sortOrder       Int             @default(0)
+  startsAt        DateTime?
+  endsAt          DateTime?
+  clickCount      Int             @default(0)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  @@index([placement, active, sortOrder])
+}
+
+// ---------------------------------------------------------------------------
+// Contas de visitantes, carrinho e lista de desejos
+// ---------------------------------------------------------------------------
+
+/// Conta pública (cliente do site) — separada dos administradores
+model User {
+  id            String             @id @default(cuid())
+  name          String
+  email         String             @unique
+  passwordHash  String
+  active        Boolean            @default(true)
+  /// Receber avisos de queda de preço dos itens salvos
+  notifyPriceDrops Boolean         @default(true)
+  lastLoginAt   DateTime?
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+  sessions      UserSession[]
+  savedItems    SavedItem[]
+  notifications UserNotification[]
+}
+
+model UserSession {
+  id         String   @id @default(cuid())
+  userId     String
+  /// SHA-256 do token; o token em claro só existe no cookie do navegador
+  tokenHash  String   @unique
+  userAgent  String?
+  expiresAt  DateTime
+  lastSeenAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+enum SavedListKind {
+  CART
+  WISHLIST
+}
+
+/// Item do carrinho ou da lista de desejos. Dono: usuário logado OU visitante (HMAC da sessão anônima).
+model SavedItem {
+  id               String        @id @default(cuid())
+  kind             SavedListKind
+  userId           String?
+  visitorHash      String?
+  dealId           String
+  quantity         Int           @default(1)
+  /// Preço da oferta no momento em que o item foi salvo
+  priceAtAdd       Decimal       @db.Decimal(12, 2)
+  /// Menor preço confirmado desde que foi salvo
+  lowestPrice      Decimal?      @db.Decimal(12, 2)
+  /// Último preço que gerou aviso (evita avisos repetidos)
+  lastNotifiedPrice Decimal?     @db.Decimal(12, 2)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  user             User?         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deal             Deal          @relation(fields: [dealId], references: [id], onDelete: Cascade)
+
+  @@unique([kind, userId, dealId])
+  @@unique([kind, visitorHash, dealId])
+  @@index([dealId])
+  @@index([visitorHash])
+  @@index([kind, createdAt])
+}
+
+/// Aviso dentro do site para o usuário (ex.: queda de preço de item salvo)
+model UserNotification {
+  id        String    @id @default(cuid())
+  userId    String
+  dealId    String?
+  /// price_drop | back_in_stock | offer_ended
+  type      String
+  title     String
+  message   String
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deal      Deal?     @relation(fields: [dealId], references: [id], onDelete: SetNull)
+
+  @@index([userId, readAt, createdAt])
+  @@index([dealId])
+}
+
+// ---------------------------------------------------------------------------
+// Central de Ofertas WhatsApp (grupos monitorados → captura → triagem → cadastro)
+// ---------------------------------------------------------------------------
+
+/// Status de trabalho da equipe (independente da validade comercial da oferta)
+enum CaptureStatus {
+  PENDING
+  IN_REVIEW
+  ADDED
+  DISCARDED
+  DUPLICATE
+  REVIEW
+}
+
+/// Avaliação da oferta em si (pelas regras + IA)
+enum CaptureValidity {
+  VALID
+  DOUBTFUL
+  INCOMPLETE
+  EXPIRED
+}
+
+model WhatsappGroup {
+  id            String           @id @default(cuid())
+  /// JID do grupo (ex.: 1203630...@g.us)
+  jid           String           @unique
+  name          String?
+  instance      String?
+  /// Só grupos monitorados têm mensagens gravadas e analisadas
+  monitored     Boolean          @default(false)
+  messageCount  Int              @default(0)
+  offerCount    Int              @default(0)
+  ignoredCount  Int              @default(0)
+  lastMessageAt DateTime?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  messages      InboundMessage[]
+  sources       CaptureSource[]
+
+  @@index([monitored])
+}
+
+model WhatsappCapture {
+  id              String          @id @default(cuid())
+  status          CaptureStatus   @default(PENDING)
+  validity        CaptureValidity @default(INCOMPLETE)
+  title           String?
+  brand           String?
+  model           String?
+  variants        String?
+  /// Loja: nome exibido e plataforma reconhecida (OTHER quando não é integrada)
+  storeLabel      String?
+  platform        Platform?
+  storeDomain     String?
+  price           Decimal?        @db.Decimal(12, 2)
+  originalPrice   Decimal?        @db.Decimal(12, 2)
+  discountPct     Int?
+  couponCode      String?
+  shippingInfo    String?
+  /// Link como veio na mensagem, link final (após redirecionamentos validados) e versão limpa
+  originalUrl     String?
+  resolvedUrl     String?
+  normalizedUrl   String?
+  externalId      String?
+  imageUrl        String?
+  /// Características (string[]) e motivos da avaliação (string[])
+  features        Json?
+  reasons         Json?
+  /// 0–100: quão certa está a identificação
+  confidence      Int             @default(0)
+  aiUsed          Boolean         @default(false)
+  /// Chave de duplicidade (plataforma:id, URL normalizada ou título+preço)
+  dedupeKey       String?
+  duplicateOfId   String?
+  /// Oferta já existente no BaixaMais para o mesmo produto (detectada automaticamente)
+  existingDealId  String?
+  /// Oferta criada a partir desta captura
+  dealId          String?
+  assignedToId    String?
+  notes           String?
+  sourcesCount    Int             @default(1)
+  firstSeenAt     DateTime        @default(now())
+  lastSeenAt      DateTime        @default(now())
+  processedAt     DateTime?
+  statusChangedAt DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  deal            Deal?           @relation(fields: [dealId], references: [id], onDelete: SetNull)
+  assignedTo      Admin?          @relation(fields: [assignedToId], references: [id], onDelete: SetNull)
+  duplicateOf     WhatsappCapture?  @relation("CaptureDuplicates", fields: [duplicateOfId], references: [id], onDelete: SetNull)
+  duplicates      WhatsappCapture[] @relation("CaptureDuplicates")
+  sources         CaptureSource[]
+
+  @@index([status, lastSeenAt])
+  @@index([dedupeKey])
+  @@index([platform, externalId])
+  @@index([lastSeenAt])
+}
+
+/// Cada mensagem/grupo em que a mesma oferta apareceu (histórico da consolidação)
+model CaptureSource {
+  id               String          @id @default(cuid())
+  captureId        String
+  inboundMessageId String?
+  groupId          String?
+  groupJid         String
+  senderName       String?
+  text             String?
+  receivedAt       DateTime
+  createdAt        DateTime        @default(now())
+  capture          WhatsappCapture @relation(fields: [captureId], references: [id], onDelete: Cascade)
+  inboundMessage   InboundMessage? @relation(fields: [inboundMessageId], references: [id], onDelete: SetNull)
+  group            WhatsappGroup?  @relation(fields: [groupId], references: [id], onDelete: SetNull)
+
+  @@unique([captureId, inboundMessageId])
+  @@index([groupId])
+  @@index([receivedAt])
+}

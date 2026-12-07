@@ -1,0 +1,39 @@
+# Faísca Ofertas — server block EXCLUSIVO do domínio ${DOMAIN}.
+# Instalado como /etc/nginx/sites-available/faisca-${DOMAIN}.conf pelo scripts/install-nginx.sh.
+# Não altera nginx.conf nem blocos de outros domínios.
+
+limit_req_zone $binary_remote_addr zone=faisca_login:10m rate=10r/m;
+limit_req_zone $binary_remote_addr zone=faisca_api:10m rate=120r/m;
+
+upstream faisca_web {
+    server 127.0.0.1:${PORT};
+    keepalive 16;
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${DOMAIN};
+
+    # Usado pelo Certbot (webroot) e redirecionamento para HTTPS após emitir o certificado
+    location /.well-known/acme-challenge/ { root /var/www/certbot-faisca; }
+
+    client_max_body_size 2m;
+
+    location = /admin/login {
+        limit_req zone=faisca_login burst=5 nodelay;
+        include /etc/nginx/snippets/faisca-proxy.conf;
+    }
+    location /api/ {
+        limit_req zone=faisca_api burst=40 nodelay;
+        include /etc/nginx/snippets/faisca-proxy.conf;
+    }
+    location /_next/static/ {
+        include /etc/nginx/snippets/faisca-proxy.conf;
+        expires 365d;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+    location / {
+        include /etc/nginx/snippets/faisca-proxy.conf;
+    }
+}

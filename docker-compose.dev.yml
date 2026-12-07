@@ -1,0 +1,16 @@
+# Banco e Redis para DESENVOLVIMENTO LOCAL (portas incomuns, só em 127.0.0.1).
+# Uso: docker compose -f docker-compose.dev.yml up -d
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: faisca
+      POSTGRES_PASSWORD: faisca-dev
+      POSTGRES_DB: faisca_ofertas
+    ports: ["127.0.0.1:55432:5432"]
+    volumes: [faisca_pg:/var/lib/postgresql/data]
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:56379:6379"]
+volumes:
+  faisca_pg:
