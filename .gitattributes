@@ -1,0 +1,6 @@
+# Scripts executados na VPS Linux precisam de fim de linha LF,
+# mesmo quando o repositório é clonado/editado no Windows.
+*.sh text eol=lf
+*.template text eol=lf
+deploy/nginx/* text eol=lf
+* text=auto

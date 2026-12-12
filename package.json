@@ -1,0 +1,78 @@
+{
+  "name": "baixamais",
+  "version": "4.0.0",
+  "private": true,
+  "description": "Plataforma de ofertas e promoções afiliadas.",
+  "engines": {
+    "node": ">=20.18"
+  },
+  "scripts": {
+    "dev": "node scripts/node/next.mjs dev",
+    "dev:all": "node scripts/node/dev-all.mjs",
+    "dev:local": "node scripts/node/dev-all.mjs --db --sem-worker --monitor",
+    "start:local": "node scripts/node/dev-all.mjs --db --sem-worker --monitor --prod",
+    "build": "prisma generate && next build",
+    "start": "node scripts/node/next.mjs start",
+    "worker": "tsx --tsconfig tsconfig.json workers/index.ts",
+    "monitor": "tsx --tsconfig tsconfig.json workers/monitor-lite.ts",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/unit",
+    "test:integration": "vitest run tests/integration",
+    "setup:env": "node scripts/node/setup-env.mjs",
+    "admin:senha": "tsx --tsconfig tsconfig.json scripts/admin-senha.ts",
+    "diagnostico": "node scripts/node/diagnostico.mjs",
+    "ia:testar": "tsx --tsconfig tsconfig.json scripts/testar-ia.ts",
+    "db:generate": "prisma generate",
+    "db:local": "node scripts/node/db-local.mjs",
+    "db:migrate:dev": "prisma migrate dev",
+    "db:migrate:deploy": "prisma migrate deploy",
+    "db:check-drift": "node scripts/node/check-drift.mjs",
+    "db:seed": "tsx --tsconfig tsconfig.json prisma/seed.ts",
+    "db:studio": "prisma studio",
+    "check": "npm run typecheck && npm run lint && npm run test:unit && npm run build"
+  },
+  "prisma": {
+    "seed": "tsx --tsconfig tsconfig.json prisma/seed.ts"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.16.2",
+    "bullmq": "^5.76.2",
+    "ioredis": "^5.7.0",
+    "lucide-react": "^0.544.0",
+    "next": "~15.5.9",
+    "react": "~19.1.4",
+    "react-dom": "~19.1.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/eslintrc": "^3.3.1",
+    "@tailwindcss/postcss": "^4.1.13",
+    "@types/node": "^22.18.6",
+    "@types/react": "~19.1.13",
+    "@types/react-dom": "~19.1.9",
+    "embedded-postgres": "latest",
+    "eslint": "^9.36.0",
+    "eslint-config-next": "~15.5.9",
+    "prisma": "^6.16.2",
+    "tailwindcss": "^4.1.13",
+    "tsx": "^4.20.5",
+    "typescript": "~5.9.2",
+    "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "postcss": "^8.5.23",
+    "sharp": "^0.35.5",
+    "effect": "^3.20.0",
+    "deepmerge-ts": "^8.0.0"
+  },
+  "allowScripts": {
+    "prisma@6.16.2": true,
+    "@prisma/client@6.16.2": true,
+    "@prisma/engines@6.16.2": true,
+    "esbuild@0.25.12": true,
+    "@tailwindcss/oxide@4.1.13": true,
+    "@embedded-postgres/windows-x64@18.7.0-beta.19": true
+  }
+}
